@@ -56,14 +56,18 @@ bundle: $(WASM)
 	cp module/go.mod module/bundle.go $(BUNDLE)/
 
 ## link-check: link a program that uses the bundle for each of
-## $(LINK_TARGETS), with the go command on PATH (release.yml runs it with
-## the Go the bundle's go.mod declares, the oldest its users may have).
+## $(LINK_TARGETS), on the Go the bundle's go.mod declares, the oldest its
+## users may have: GOTOOLCHAIN has the go command run that release, which
+## it downloads when it is not the one installed.
 link-check:
 	@set -eu; \
 	tmp=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp"' EXIT; \
+	gover=$$(awk '$$1 == "go" {print $$2}' $(BUNDLE)/go.mod); \
+	export GOTOOLCHAIN=go$$gover; \
+	go version; \
 	printf 'module linkcheck\n\ngo %s\n\nrequire %s v0.0.0\n\nreplace %s => %s\n' \
-		"$$(awk '$$1 == "go" {print $$2}' $(BUNDLE)/go.mod)" $(MODULE) $(MODULE) $(abspath $(BUNDLE)) > "$$tmp/go.mod"; \
+		"$$gover" $(MODULE) $(MODULE) $(abspath $(BUNDLE)) > "$$tmp/go.mod"; \
 	printf 'package main\n\nimport (\n\t"fmt"\n\n\t"%s"\n)\n\nfunc main() {\n\tfmt.Println(linuxwasm2go.KernelDigest, linuxwasm2go.Start != nil, len(linuxwasm2go.Initrd))\n}\n' \
 		$(MODULE) > "$$tmp/main.go"; \
 	for target in $(LINK_TARGETS); do \

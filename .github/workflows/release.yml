@@ -39,9 +39,9 @@ jobs:
       - name: Free disk space on the runner
         # The translation and the link check fill the Go build cache with
         # several gigabytes of compiled kernel code.
-        uses: jlumbroso/free-disk-space@v1.3.1
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
-          tool-cache: false
+          preinstalled-runtimes: false
           android: true
           dotnet: true
           haskell: true
@@ -49,12 +49,12 @@ jobs:
           docker-images: true
           swap-storage: false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The translation runs on the Go linux-wasm's go.mod declares: wasm2go
       # compiles the translated code with it to take its assembly, so the
       # Go version is an input of the bundle.
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -68,18 +68,14 @@ jobs:
       # The link check runs on the OLDEST Go the bundle declares (its go.mod),
       # not on the translation's: a bundle that links on a newer toolchain
       # only would pass here and fail every user on the declared minimum.
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: module/go.mod
-          cache: false
-
+      # make link-check switches to it through GOTOOLCHAIN.
       - name: Link a program against the bundle for every assembly target
-        run: go version && make link-check
+        run: make link-check
 
       - name: Stage release artifacts
         run: make release
 
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         # One attestation whose subjects are the per-file digests in the
         # manifest, so any file extracted from the tarball verifies.
         # Skipped on a private repo (the attestations API rejects those).
@@ -87,7 +83,7 @@ jobs:
         with:
           subject-checksums: release/linux_wasm2go.sha256
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           body_path: ${{ runner.temp }}/notes.md
           files: |
