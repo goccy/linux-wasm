@@ -1,0 +1,95 @@
+name: release
+
+# Release CI for linux-wasm. Triggered only by a `v*` tag, it runs the same
+# pipeline as build.yml from the tagged source (so the released artifacts are
+# rebuilt there, not promoted from an unverified earlier run), stages the
+# release assets, attaches SLSA build-provenance attestations, and creates the
+# GitHub Release.
+#
+# Assets:
+#   * linux_wasm2go.tar.gz  — the Go module github.com/goccy/linuxwasm2go: the
+#                             kernel module translated by wasm2go, its
+#                             initramfs and command line, its digest, go.mod
+#                             and bundle.go. The linuxwasm2go module repo
+#                             downloads and extracts it.
+#   * linux_wasm2go.sha256  — sha256 manifest of the tarball contents; doubles
+#                             as the attestation subject-checksums, so any
+#                             extracted file verifies individually.
+#
+# The kernel module itself is unkernel's (pithings/unkernel), downloaded and
+# checked against the digest the Makefile pins; it is not republished here.
+#
+# Releasing lives ONLY here, never in build.yml — so pull requests and main
+# pushes build and verify but never publish. No `tags:` trigger in build.yml
+# means a tag push runs this workflow alone.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write          # create the GitHub Release + upload assets
+  id-token: write          # actions/attest-build-provenance OIDC token
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free disk space on the runner
+        # The translation and the link check fill the Go build cache with
+        # several gigabytes of compiled kernel code.
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          swap-storage: false
+
+      - uses: actions/checkout@v4
+
+      # The translation runs on the Go linux-wasm's go.mod declares: wasm2go
+      # compiles the translated code with it to take its assembly, so the
+      # Go version is an input of the bundle.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Translate the kernel module
+        run: go version && make bundle
+
+      - name: Write the release notes
+        run: make -s print-inputs > "$RUNNER_TEMP/notes.md" && cat "$RUNNER_TEMP/notes.md"
+
+      # The link check runs on the OLDEST Go the bundle declares (its go.mod),
+      # not on the translation's: a bundle that links on a newer toolchain
+      # only would pass here and fail every user on the declared minimum.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: module/go.mod
+          cache: false
+
+      - name: Link a program against the bundle for every assembly target
+        run: go version && make link-check
+
+      - name: Stage release artifacts
+        run: make release
+
+      - uses: actions/attest-build-provenance@v2
+        # One attestation whose subjects are the per-file digests in the
+        # manifest, so any file extracted from the tarball verifies.
+        # Skipped on a private repo (the attestations API rejects those).
+        if: github.event.repository.visibility == 'public'
+        with:
+          subject-checksums: release/linux_wasm2go.sha256
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          body_path: ${{ runner.temp }}/notes.md
+          files: |
+            release/linux_wasm2go.tar.gz
+            release/linux_wasm2go.sha256
