@@ -68,13 +68,9 @@ jobs:
       # The link check runs on the OLDEST Go the bundle declares (its go.mod),
       # not on the translation's: a bundle that links on a newer toolchain
       # only would pass here and fail every user on the declared minimum.
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: module/go.mod
-          cache: false
-
+      # make link-check switches to it through GOTOOLCHAIN.
       - name: Link a program against the bundle for every assembly target
-        run: go version && make link-check
+        run: make link-check
 
       - name: Stage release artifacts
         run: make release

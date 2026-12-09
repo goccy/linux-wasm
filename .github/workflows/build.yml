@@ -46,13 +46,10 @@ jobs:
       - name: Translate the kernel module
         run: go version && make bundle
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: module/go.mod
-          cache: false
-
+      # On the Go the bundle's go.mod declares (make link-check switches to
+      # it through GOTOOLCHAIN).
       - name: Link a program against the bundle for every assembly target
-        run: go version && make link-check
+        run: make link-check
 
       - name: Stage release artifacts
         run: make release
