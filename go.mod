@@ -1,0 +1,7 @@
+module github.com/goccy/linux-wasm
+
+go 1.26.5
+
+tool github.com/goccy/wasm2go/cmd/wasm2go
+
+require github.com/goccy/wasm2go v0.7.0 // indirect

@@ -1,0 +1,64 @@
+name: build
+
+# Build CI for linux-wasm: on pull requests and pushes to main it runs the
+# release pipeline (release.yml) up to staging the assets, and uploads them as
+# a workflow artifact. It never attests or publishes: releasing lives only in
+# release.yml, on `v*` tags.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free disk space on the runner
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          swap-storage: false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Translate the kernel module
+        run: go version && make bundle
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: module/go.mod
+          cache: false
+
+      - name: Link a program against the bundle for every assembly target
+        run: go version && make link-check
+
+      - name: Stage release artifacts
+        run: make release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-wasm2go
+          path: release/
+          retention-days: 7
