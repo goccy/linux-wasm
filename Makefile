@@ -44,16 +44,9 @@ KW_SLOTS := kw_run,kw_set_pgd,kw_flush_tlb_all,kw_flush_tlb_range
 ENTRY_EXPORTS := _start,ret_from_fork,kw_resume,wasm_host_irqs
 
 # The Go module the bundle is: module/ holds its go.mod and the files it
-# has besides what wasm2go writes (bundle.go). Each package below its root
-# is a module of its own (cmd/bundlemodules): the go command takes no
-# module larger than 500 MiB, and the translation is larger than that.
+# has besides what wasm2go writes (bundle.go). The go command takes no
+# module larger than 500 MiB, which make bundle verifies (cmd/modulesize).
 MODULE := github.com/goccy/linuxwasm2go
-
-# The version every module of the bundle requires every other one at (the
-# packages call one another through go:linkname too, so they are selected
-# together): the release's tag, which release.yml passes; the modules of
-# one release are tagged together (v0.3.0, base/v0.3.0, p0/v0.3.0, ...).
-BUNDLE_VERSION ?= v0.0.0
 
 BUILD   := build
 # The unkernel checkout. unkernel's build keeps its toolchain and outputs
@@ -252,7 +245,7 @@ bundle: $(KERNEL) $(SLOT_GO) $(BASE_CPIO)
 	printf '%s' '$(CMDLINE)' > $(BUNDLE)/cmdline
 	shasum -a 256 $(KERNEL) | cut -d ' ' -f 1 | tr -d '\n' > $(BUNDLE)/kernel.sha256
 	cp module/go.mod module/bundle.go module/COPYING $(SLOT_GO) THIRD-PARTY.md $(BUNDLE)/
-	go run ./cmd/bundlemodules -dir $(BUNDLE) -version $(BUNDLE_VERSION)
+	go run ./cmd/modulesize -dir $(BUNDLE)
 
 ## link-check: link a program that uses the bundle for each of
 ## $(LINK_TARGETS), on the Go the bundle's go.mod declares, the oldest its
@@ -266,14 +259,10 @@ link-check:
 	gover=$$(awk '$$1 == "go" {print $$2}' $(BUNDLE)/go.mod); \
 	export GOTOOLCHAIN=go$$gover; \
 	go version; \
-	printf 'module linkcheck\n\ngo %s\n' "$$gover" > "$$tmp/go.mod"; \
-	for mod in $$(cd $(BUNDLE) && find . -name go.mod); do \
-		dir=$${mod%/go.mod}; \
-		printf 'require %s%s v0.0.0\nreplace %s%s => %s%s\n' $(MODULE) "$${dir#.}" $(MODULE) "$${dir#.}" $(abspath $(BUNDLE)) "$${dir#.}" >> "$$tmp/go.mod"; \
-	done; \
+	printf 'module linkcheck\n\ngo %s\n\nrequire %s v0.0.0\n\nreplace %s => %s\n' \
+		"$$gover" $(MODULE) $(MODULE) $(abspath $(BUNDLE)) > "$$tmp/go.mod"; \
 	printf 'package main\n\nimport (\n\t"fmt"\n\n\t"%s"\n)\n\nfunc main() {\n\tfmt.Println(linuxwasm2go.KernelDigest, linuxwasm2go.Start != nil, len(linuxwasm2go.Initrd))\n}\n' \
 		$(MODULE) > "$$tmp/main.go"; \
-	(cd "$$tmp" && go mod tidy); \
 	for target in $(LINK_TARGETS); do \
 		echo "==> link $$target"; \
 		(cd "$$tmp" && GOOS=$${target%/*} GOARCH=$${target#*/} GOAMD64=v2 CGO_ENABLED=0 go build -o /dev/null .); \

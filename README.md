@@ -19,18 +19,12 @@ stages the assets `.github/workflows/release.yml` publishes on a `v*` tag:
 | `linux_wasm2go.tar.gz` | The module `github.com/goccy/linuxwasm2go`: the kernel module (as rewritten, see below) translated by wasm2go (`linuxwasm2go.go`, `alias.go`, `base/`, `p0/`…, `data.bin`), unkernel's base initramfs (`initrd.cpio`) and the kernel command line (`cmdline`), the SHA-256 of the module translated (`kernel.sha256`), the table slots of the guest CPU's functions (`kwslots.go`), `go.mod`, `bundle.go` and `COPYING` (the GPL-2.0 text) from `module/`, and `THIRD-PARTY.md`. linuxwasm2go downloads and extracts it. |
 | `linux_wasm2go.sha256` | The sha256 manifest of the tarball's files. It is also the subject list of the release's attestation, so each extracted file verifies on its own. |
 
-The translation comes to more than 500 MiB, the most the go command takes
-for one module, so `cmd/bundlemodules` makes each package below the root
-(`base/`, `p0/`…, none larger than about 120 MiB) a module of its own: a
-`go.mod` in its directory, whose module path is the package's import path,
-so no import path changes, and a copy of `COPYING`. Every module, the root one too, requires every
-other one at the release's tag (`BUNDLE_VERSION`, which `release.yml` sets),
-not only those it imports: the packages also call one another through
-`go:linkname`, which only the linker resolves, so modules of different
-releases must never be built together, and requiring all of them at one
-version has the go command select one version for all. A release of
-linuxwasm2go is tagged in every module at once: `v0.3.0`, `base/v0.3.0`,
-`p0/v0.3.0`, ….
+The bundle is one module. The go command takes no module whose files come
+to more than 500 MiB, and the translation is not far below that (about
+480 MiB), so `make bundle` ends with `cmd/modulesize`, which fails when the
+bundle is past the limit. (Release v0.3.0 was past it, and made each package
+below the root a module of its own, tagged `base/v0.3.0`, `p0/v0.3.0`, …;
+later releases have the root module only.)
 
 Everything in `build/` and `release/` is generated; only the inputs below are
 committed. Nothing here deletes a directory: `make bundle` and `make release`
@@ -49,6 +43,7 @@ THIRD-PARTY.md   # the licenses of what the bundle carries; the bundle has a cop
 go.mod, go.sum   # wasm2go, pinned as a Go tool, and the Go the translation runs on
 module/          # go.mod, bundle.go and COPYING (GPL-2.0) of the published module
 cmd/kwslots      # rewrites the kernel module: guest CPU functions through table slots
+cmd/modulesize   # verifies that the bundle fits the go command's limit for a module
 .github/actions/unkernel-toolchain  # CI: unkernel's build tools and patched wasm-ld
 ```
 
