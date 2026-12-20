@@ -71,8 +71,9 @@ jobs:
         with:
           cache: "false"
 
+      # The bundle's modules require one another at the release's tag.
       - name: Build the kernel and translate it
-        run: go version && make bundle
+        run: go version && make bundle BUNDLE_VERSION="$GITHUB_REF_NAME"
 
       - name: Write the release notes
         run: make -s print-inputs > "$RUNNER_TEMP/notes.md" && cat "$RUNNER_TEMP/notes.md"
