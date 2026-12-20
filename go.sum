@@ -1,5 +1,5 @@
-github.com/goccy/wasm2go v0.7.0 h1:F00ipnvYF23Eid2mub0P5Jugh0BHfab37co6uYmrAag=
-github.com/goccy/wasm2go v0.7.0/go.mod h1:HfIuhTyP/bbExAKgO2RTasigGfshU0JmJWOvBMFQ754=
+github.com/goccy/wasm2go v0.8.0 h1:TN5Z46uCdPQkOkjuvhMZOIlmYAPKYMuYQFqSRNfAPSk=
+github.com/goccy/wasm2go v0.8.0/go.mod h1:HfIuhTyP/bbExAKgO2RTasigGfshU0JmJWOvBMFQ754=
 github.com/tetratelabs/wazero v1.11.0 h1:+gKemEuKCTevU4d7ZTzlsvgd1uaToIDtlQlmNbwqYhA=
 github.com/tetratelabs/wazero v1.11.0/go.mod h1:eV28rsN8Q+xwjogd7f4/Pp4xFxO7uOGbLcD/LzB1wiU=
 golang.org/x/mod v0.44.0 h1:hg0fDBZ88WVX4qybWUskhnZCKlW/QT+FsC6RL0a8DhQ=
