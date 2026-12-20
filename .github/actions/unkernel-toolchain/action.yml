@@ -1,0 +1,85 @@
+name: unkernel toolchain
+description: >
+  Install what unkernel's kernel build needs (clang 22 from apt.llvm.org, the
+  host tools, Zig 0.16 and Node), check out unkernel at the commit the
+  Makefile pins (make source), and build unkernel's patched wasm-ld, or
+  restore it from the Actions cache.
+
+inputs:
+  cache:
+    description: >
+      "true": restore the patched wasm-ld from the Actions cache, and save it
+      there when it had to be built (about an hour on a hosted runner).
+      "false": always build it.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    # As unkernel's own release workflow installs them; setup.sh --check
+    # (make vmlinux) lists what the build needs.
+    - name: Install clang 22 and host tools
+      shell: bash
+      run: |
+        sudo install -d -m 0755 /etc/apt/keyrings
+        curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/apt.llvm.org.asc >/dev/null
+        echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" |
+          sudo tee /etc/apt/sources.list.d/llvm-22.list >/dev/null
+        sudo apt-get update -q
+        sudo apt-get install -y -q --no-install-recommends \
+          clang-22 lld-22 llvm-22 cmake ninja-build flex bison bc m4 e2fsprogs patch meson pkg-config
+        echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
+
+    # Its cache holds Zig and Zig's build cache (kwemu's objects), so it
+    # follows the cache input too.
+    - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      with:
+        version: 0.16.0
+        use-cache: ${{ inputs.cache }}
+
+    # unkernel's tools run on Node (with JSPI, which setup.sh --check asks for).
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 26
+        package-manager-cache: false
+
+    - name: Check out unkernel
+      shell: bash
+      run: make source
+
+    # The key is what the linker is built from: the LLVM commit and the
+    # patches of the checkout (kernel/build.sh stamps the toolchain with
+    # the patches' checksum and rebuilds one whose stamp differs).
+    - name: Cache key of the patched wasm-ld
+      id: key
+      shell: bash
+      run: echo "llvm=$(sed -n 's/^LLVM_COMMIT=//p' build/_unkernel/kernel/build.sh)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the patched wasm-ld
+      id: restore
+      if: inputs.cache == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          build/_unkernel/vendor/build/lld22/bin/lld
+          build/_unkernel/vendor/toolchain/bin
+        key: unkernel-wasm-ld-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.llvm }}-${{ hashFiles('build/_unkernel/kernel/patches/llvm/**') }}
+
+    - name: Build the patched wasm-ld
+      shell: bash
+      run: |
+        if [ -x build/_unkernel/vendor/toolchain/bin/wasm-ld ]; then
+          echo "restored from ${{ steps.restore.outputs.cache-matched-key }}"
+        else
+          cd build/_unkernel && kernel/build.sh toolchain
+        fi
+
+    # Saved right away, so that a later step that fails keeps it.
+    - name: Save the patched wasm-ld
+      if: inputs.cache == 'true' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          build/_unkernel/vendor/build/lld22/bin/lld
+          build/_unkernel/vendor/toolchain/bin
+        key: ${{ steps.restore.outputs.cache-primary-key }}
