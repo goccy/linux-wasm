@@ -20,7 +20,9 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # The release unkernel's CI builds on, and the one its clang packages
+    # (apt.llvm.org's noble repository) are for.
+    runs-on: ubuntu-24.04
     steps:
       - name: Free disk space on the runner
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
@@ -46,7 +48,11 @@ jobs:
       - name: Test
         run: go test ./...
 
-      - name: Translate the kernel module
+      # unkernel's build tools and its patched wasm-ld, kept in the Actions
+      # cache between runs.
+      - uses: ./.github/actions/unkernel-toolchain
+
+      - name: Build the kernel and translate it
         run: go version && make bundle
 
       # On the Go the bundle's go.mod declares (make link-check switches to

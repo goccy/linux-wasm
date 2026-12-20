@@ -1,15 +1,39 @@
-# linux-wasm translates the Linux kernel that unkernel builds for
-# WebAssembly into Go with wasm2go, and release.yml publishes the result,
-# the Go module github.com/goccy/linuxwasm2go, with build-provenance
-# attestations.
+# linux-wasm builds the Linux kernel of unkernel for WebAssembly from
+# source, translates it into Go with wasm2go, and release.yml publishes the
+# result, the Go module github.com/goccy/linuxwasm2go, with
+# build-provenance attestations.
 
-# The kernel module the bundle is translated from: unkernel's uniprocessor
-# build, an asset of a pithings/unkernel release, pinned by its digest
-# (the release carries no attestation of its own).
-UNKERNEL_REPO    ?= pithings/unkernel
-UNKERNEL_RELEASE ?= v0.3.0-261207-8a09fc1
-UNKERNEL_ASSET   ?= unkernel-up.wasm
-UNKERNEL_SHA256  ?= 74d63419e054458a1a7934b220f74afa78958db161644be58e8f6fed4da418e9
+# The kernel is unkernel's uniprocessor kernel, built from the source of
+# one pithings/unkernel commit with unkernel's own build (kernel/build.sh):
+# vmlinux, the wasm64 module (memory64 and table64), not the copy lowered
+# to a 32-bit memory that unkernel's releases ship, so the kernel's memory
+# may pass 4 GiB: up to the maximum its memory import declares. The
+# commit is that of the release v0.3.0-261211-8c60aa6.
+UNKERNEL_REPO   ?= https://github.com/pithings/unkernel.git
+UNKERNEL_COMMIT ?= 8c60aa603a3e57e385b2abc7217702faf9a6cf81
+
+# Variables unkernel's scripts read that would build another kernel or
+# initramfs than the one stated here (another source, compiler, build
+# stamp or configuration), or put them where this Makefile does not look:
+# kept out of their environment. So is MAKEFLAGS, through which a
+# variable given on this make's command line would override the Linux
+# build's own (UNKERNEL_ENV); such a variable still reaches the scripts
+# as an ordinary environment variable, as the shell's do.
+unexport KW_BUILD KSRC KOUT KOUT_SMP KW_BASE_OUT KW_DISTRO_OUT KWEMU KWEMU_SMP KWEMU_JIT KWEMU_STATS KW_VK KW_VA KW_RELEASE KW_SMP WASM_OPT ZIG LINUX_REPO KBUILD_BUILD_USER KBUILD_BUILD_HOST KBUILD_BUILD_VERSION KBUILD_BUILD_TIMESTAMP
+UNKERNEL_ENV := env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u MAKEOVERRIDES
+
+# The maximum of the kernel's memory, in bytes: the most RAM a host may give
+# a machine. unkernel's link gives every wasm64 kernel 16 GiB
+# (kernel/tools/fake-llvm, MAX_MEMORY_WASM64; "a usual runtime limit");
+# cmd/kwslots sets this one instead, which the kernel takes as it takes
+# that (it reads only the size it is given, memory.size). A machine
+# reserves only its own memory and a guard (-memory64-instance-limit), so
+# a higher maximum costs a smaller machine nothing.
+KERNEL_MAX_MEMORY := 68719476736
+
+# The kernel command line the bundle states (unkernel's kernel/build.sh
+# gives its bundle the same).
+CMDLINE := console=hvc0 rdinit=/init
 
 # The functions of the guest CPU's interface (unkernel's include/kw_emu.h)
 # that call through table slots a host can replace (cmd/kwslots).
@@ -20,16 +44,48 @@ KW_SLOTS := kw_run,kw_set_pgd,kw_flush_tlb_all,kw_flush_tlb_range
 ENTRY_EXPORTS := _start,ret_from_fork,kw_resume,wasm_host_irqs
 
 # The Go module the bundle is: module/ holds its go.mod and the files it
-# has besides what wasm2go writes (bundle.go).
+# has besides what wasm2go writes (bundle.go). Each package below its root
+# is a module of its own (cmd/bundlemodules): the go command takes no
+# module larger than 500 MiB, and the translation is larger than that.
 MODULE := github.com/goccy/linuxwasm2go
 
+# The version every module of the bundle requires every other one at (the
+# packages call one another through go:linkname too, so they are selected
+# together): the release's tag, which release.yml passes; the modules of
+# one release are tagged together (v0.3.0, base/v0.3.0, p0/v0.3.0, ...).
+BUNDLE_VERSION ?= v0.0.0
+
 BUILD   := build
-WASM    := $(BUILD)/$(UNKERNEL_ASSET)
-KERNEL  := $(BUILD)/kernel.wasm
+# The unkernel checkout. unkernel's build keeps its toolchain and outputs
+# in the checkout's vendor/ directory. The checkout is inside this module,
+# so its directory's name starts with _, which the go command skips.
+UNKERNEL  := $(BUILD)/_unkernel
+VMLINUX   := $(UNKERNEL)/vendor/build/kernel/vmlinux
+# The Binaryen wasm-opt unkernel's build pins and fetches (kernel/build.sh
+# binaryen) to lower its kernel.
+BINARYEN_WASM_OPT := $(UNKERNEL)/vendor/toolchain/binaryen/bin/wasm-opt
+# vmlinux optimised as unkernel optimises the kernel it ships, without the
+# lowering to a 32-bit memory.
+OPTIMIZED := $(BUILD)/vmlinux-O2.wasm
+# The base initramfs, built as unkernel's releases build it (KW_RELEASE=1:
+# without the test programs).
+BASE_CPIO := $(UNKERNEL)/vendor/build/initramfs/base.cpio
+# The base initramfs's busybox is Alpine's busybox-static package, which
+# unkernel pins (guest/base/pins.sh) and fetches from Alpine's CDN. That
+# CDN serves only the latest revision of a package, so a pinned revision
+# is gone from it once Alpine rebuilds the package, and the commit no longer
+# builds. $(DOWNLOADS) keeps a copy of the package the commit pins, which
+# `make downloads` puts where unkernel's build looks before it downloads
+# (vendor/downloads: its fetch_verified takes a file there whose sha256 is
+# the pin's).
+DOWNLOADS   := downloads
+BASE_PINS   := $(UNKERNEL)/guest/base/pins.sh
+UNKERNEL_DL := $(UNKERNEL)/vendor/downloads
+KERNEL    := $(BUILD)/kernel.wasm
 # In a directory the go command skips (its name starts with _): a Go file
 # directly in build/ would be a package of this module.
 SLOT_GO := $(BUILD)/_slots/kwslots.go
-SLOT_LIST := $(BUILD)/kwslots.list
+KWSLOTS_ARGS := $(BUILD)/kwslots.args
 BUNDLE  := $(BUILD)/linuxwasm2go
 RELEASE := release
 
@@ -37,56 +93,166 @@ RELEASE := release
 # assembly serves (amd64 with GOAMD64=v2, and arm64).
 LINK_TARGETS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
-.PHONY: all wasm kernel bundle link-check release print-inputs FORCE
+.PHONY: all source vmlinux binaryen optimize downloads add-download base kernel bundle link-check release print-inputs FORCE
 
 all: bundle
 
-## wasm: download the kernel module and check its digest.
-wasm: $(WASM)
+## source: check out unkernel at $(UNKERNEL_COMMIT) into $(UNKERNEL) (that
+## commit only, shallow), or check that the checkout there is of it and
+## unchanged. The checkout is made in $(UNKERNEL).tmp and renamed when it
+## is complete. Nothing here deletes a directory: to build another commit,
+## or after a checkout that failed, remove the directory yourself.
+source:
+	@set -eu; \
+	if [ ! -e $(UNKERNEL) ]; then \
+		if [ -e $(UNKERNEL).tmp ]; then \
+			echo "$(UNKERNEL).tmp is left from a checkout that did not finish: remove it" >&2; \
+			exit 1; \
+		fi; \
+		git init -q $(UNKERNEL).tmp; \
+		git -C $(UNKERNEL).tmp remote add origin $(UNKERNEL_REPO); \
+		git -C $(UNKERNEL).tmp fetch -q --depth 1 origin $(UNKERNEL_COMMIT); \
+		git -C $(UNKERNEL).tmp -c advice.detachedHead=false checkout -q --detach FETCH_HEAD; \
+		mv $(UNKERNEL).tmp $(UNKERNEL); \
+	fi; \
+	head=$$(git -C $(UNKERNEL) rev-parse HEAD); \
+	if [ "$$head" != $(UNKERNEL_COMMIT) ]; then \
+		echo "$(UNKERNEL) is a checkout of $$head, not of $(UNKERNEL_COMMIT)" >&2; \
+		exit 1; \
+	fi; \
+	if [ -n "$$(git -C $(UNKERNEL) status --porcelain --untracked-files=no)" ]; then \
+		echo "$(UNKERNEL) has changes to its files:" >&2; \
+		git -C $(UNKERNEL) status --short --untracked-files=no >&2; \
+		exit 1; \
+	fi
 
-$(WASM):
-	mkdir -p $(BUILD)
-	curl -fSL --proto '=https' --tlsv1.2 -o $@.download \
-		https://github.com/$(UNKERNEL_REPO)/releases/download/$(UNKERNEL_RELEASE)/$(UNKERNEL_ASSET)
-	echo "$(UNKERNEL_SHA256)  $@.download" | shasum -a 256 -c -
-	mv $@.download $@
+## vmlinux: build unkernel's toolchain (a patched wasm-ld; about an hour the
+## first time) and its uniprocessor kernel with kwemu, on a Linux host with
+## the prerequisites unkernel's setup.sh --check lists. kernel/build.sh
+## builds incrementally, so this runs it every time; vmlinux changes only
+## when something it is built from does.
+vmlinux: $(VMLINUX)
 
-## kernel: the kernel module as it is translated: unkernel's, with the
-## guest CPU's functions $(KW_SLOTS) calling through function table slots
-## that a host can replace (cmd/kwslots), and $(SLOT_GO), which states
-## the slots.
+$(VMLINUX): source FORCE
+	cd $(UNKERNEL) && $(UNKERNEL_ENV) ./setup.sh --check && $(UNKERNEL_ENV) KW_SMP=0 kernel/build.sh kernel
+
+## binaryen: fetch the Binaryen release unkernel pins (kernel/build.sh
+## binaryen). Its lowering may take another wasm-opt (one on PATH); this
+## one is fetched whatever else the host has.
+binaryen: $(BINARYEN_WASM_OPT)
+
+$(BINARYEN_WASM_OPT): | source
+	cd $(UNKERNEL) && $(UNKERNEL_ENV) kernel/build.sh binaryen
+
+## optimize: optimise vmlinux with unkernel's wasm-opt as its kernel/build.sh
+## does when it lowers the kernel it ships (-g -O2: the name section kept;
+## on that kernel, lowered and run in Node, unkernel measured it about 4%
+## smaller and 3.5% faster), but without --memory64-lowering and
+## --table64-lowering.
+optimize: $(OPTIMIZED)
+
+$(OPTIMIZED): $(VMLINUX) $(BINARYEN_WASM_OPT)
+	$(BINARYEN_WASM_OPT) $(VMLINUX) -g -O2 -o $@.tmp
+	mv $@.tmp $@
+
+## downloads: put the copy of the busybox-static package in $(DOWNLOADS)
+## that $(BASE_PINS) names into $(UNKERNEL_DL), after comparing its
+## sha256 with the pin's. Fails when $(DOWNLOADS) has no copy of it: after
+## a change of UNKERNEL_COMMIT, run make add-download while Alpine's CDN
+## still serves the package, and commit the copy it writes.
+downloads: source
+	@set -eu; \
+	. $(abspath $(BASE_PINS)); \
+	copy=$(DOWNLOADS)/$$BUSYBOX_STATIC_APK; \
+	if [ ! -f "$$copy" ]; then \
+		echo "$(DOWNLOADS) has no $$BUSYBOX_STATIC_APK, which $(BASE_PINS) pins: make add-download" >&2; \
+		exit 1; \
+	fi; \
+	sum=$$(shasum -a 256 "$$copy" | cut -d ' ' -f 1); \
+	if [ "$$sum" != "$$BUSYBOX_STATIC_SHA256" ]; then \
+		echo "$$copy has sha256 $$sum, not $$BUSYBOX_STATIC_SHA256 as $(BASE_PINS) pins" >&2; \
+		exit 1; \
+	fi; \
+	mkdir -p $(UNKERNEL_DL); \
+	cp "$$copy" "$(UNKERNEL_DL)/$$BUSYBOX_STATIC_APK.tmp"; \
+	mv "$(UNKERNEL_DL)/$$BUSYBOX_STATIC_APK.tmp" "$(UNKERNEL_DL)/$$BUSYBOX_STATIC_APK"
+
+## add-download: fetch the busybox-static package $(BASE_PINS) names from
+## its URL there into $(DOWNLOADS), if its sha256 is the pin's, unless
+## $(DOWNLOADS) has it already. Remove the copy of the package the previous
+## commit pinned, if it is another.
+add-download: source
+	@set -eu; \
+	. $(abspath $(BASE_PINS)); \
+	copy=$(DOWNLOADS)/$$BUSYBOX_STATIC_APK; \
+	if [ -f "$$copy" ] && [ "$$(shasum -a 256 "$$copy" | cut -d ' ' -f 1)" = "$$BUSYBOX_STATIC_SHA256" ]; then \
+		echo "$$copy is already the package $(BASE_PINS) pins"; \
+		exit 0; \
+	fi; \
+	mkdir -p $(DOWNLOADS); \
+	if ! curl -fL --retry 3 -o "$$copy.tmp" "$$BUSYBOX_STATIC_URL"; then \
+		rm -f "$$copy.tmp"; \
+		exit 1; \
+	fi; \
+	sum=$$(shasum -a 256 "$$copy.tmp" | cut -d ' ' -f 1); \
+	if [ "$$sum" != "$$BUSYBOX_STATIC_SHA256" ]; then \
+		echo "$$BUSYBOX_STATIC_URL has sha256 $$sum, not $$BUSYBOX_STATIC_SHA256 as $(BASE_PINS) pins" >&2; \
+		rm -f "$$copy.tmp"; \
+		exit 1; \
+	fi; \
+	mv "$$copy.tmp" "$$copy"; \
+	echo "$$copy: commit it"
+
+## base: build the base initramfs.
+base: $(BASE_CPIO)
+
+$(BASE_CPIO): downloads FORCE
+	cd $(UNKERNEL) && $(UNKERNEL_ENV) KW_RELEASE=1 guest/build.sh base
+
+## kernel: the kernel module as it is translated: vmlinux optimised, with
+## the guest CPU's functions $(KW_SLOTS) calling through function table
+## slots that a host can replace and its memory's maximum
+## $(KERNEL_MAX_MEMORY) (cmd/kwslots), and $(SLOT_GO), which states the
+## slots.
 kernel: $(KERNEL)
 
-$(KERNEL): $(WASM) $(SLOT_LIST) $(wildcard cmd/kwslots/*.go)
+$(KERNEL): $(OPTIMIZED) $(KWSLOTS_ARGS) $(wildcard cmd/kwslots/*.go)
 	mkdir -p $(dir $(SLOT_GO))
-	go run ./cmd/kwslots -in $(WASM) -out $@ -go $(SLOT_GO) -funcs $(KW_SLOTS)
+	go run ./cmd/kwslots -in $(OPTIMIZED) -out $@ -go $(SLOT_GO) -funcs $(KW_SLOTS) -max-memory $(KERNEL_MAX_MEMORY)
 
 # kwslots writes $(SLOT_GO) before $(KERNEL): one missing beside the
 # other was removed by hand.
 $(SLOT_GO): $(KERNEL)
 	@test -f $@ || { echo "$@ is missing: make $(KERNEL) again (remove it first)" >&2; exit 1; }
 
-# $(SLOT_LIST) holds $(KW_SLOTS), rewritten only when it changes, so that
-# another list makes $(KERNEL) again.
-$(SLOT_LIST): FORCE
+# $(KWSLOTS_ARGS) holds what kwslots is given, $(KW_SLOTS) and
+# $(KERNEL_MAX_MEMORY), rewritten only when it changes, so that another
+# list or maximum makes $(KERNEL) again.
+$(KWSLOTS_ARGS): FORCE
 	@mkdir -p $(BUILD)
-	@echo '$(KW_SLOTS)' | cmp -s - $@ || echo '$(KW_SLOTS)' > $@
+	@echo '$(KW_SLOTS) $(KERNEL_MAX_MEMORY)' | cmp -s - $@ || echo '$(KW_SLOTS) $(KERNEL_MAX_MEMORY)' > $@
 
 FORCE:
 
 ## bundle: translate the kernel module into $(BUNDLE), a Go module: the
-## translation, the initramfs and the command line the kernel module
-## carries in its custom sections, the digest of the module translated,
-## the slots of the guest CPU's functions, and module/. $(BUNDLE) must not exist yet: nothing
-## here deletes a directory, so remove an old one yourself.
-bundle: $(KERNEL) $(SLOT_GO)
+## translation, the base initramfs, the command line, the digest of the
+## module translated, the slots of the guest CPU's functions, module/ (its
+## go.mod, bundle.go and COPYING, the GPL-2.0 text), and THIRD-PARTY.md, the
+## notices of what the bundle carries.
+## -memory64-instance-limit has each machine compare the kernel's memory
+## accesses with its own memory size, so that it reserves only that much
+## address space plus the guard, rather than the maximum the kernel declares.
+## $(BUNDLE) must not exist yet: nothing here deletes a directory, so
+## remove an old one yourself.
+bundle: $(KERNEL) $(SLOT_GO) $(BASE_CPIO)
 	mkdir $(BUNDLE)
 	go tool wasm2go -i $(KERNEL) -pkg linuxwasm2go -import $(MODULE) -out-dir $(BUNDLE) \
-		-entry-exports $(ENTRY_EXPORTS) -step-budget
-	go run ./cmd/wasmsection $(KERNEL) unkernel.initrd > $(BUNDLE)/initrd.cpio
-	go run ./cmd/wasmsection $(KERNEL) unkernel.cmdline > $(BUNDLE)/cmdline
+		-entry-exports $(ENTRY_EXPORTS) -step-budget -memory64-instance-limit
+	cp $(BASE_CPIO) $(BUNDLE)/initrd.cpio
+	printf '%s' '$(CMDLINE)' > $(BUNDLE)/cmdline
 	shasum -a 256 $(KERNEL) | cut -d ' ' -f 1 | tr -d '\n' > $(BUNDLE)/kernel.sha256
-	cp module/go.mod module/bundle.go $(SLOT_GO) $(BUNDLE)/
+	cp module/go.mod module/bundle.go module/COPYING $(SLOT_GO) THIRD-PARTY.md $(BUNDLE)/
+	go run ./cmd/bundlemodules -dir $(BUNDLE) -version $(BUNDLE_VERSION)
 
 ## link-check: link a program that uses the bundle for each of
 ## $(LINK_TARGETS), on the Go the bundle's go.mod declares, the oldest its
@@ -100,10 +266,14 @@ link-check:
 	gover=$$(awk '$$1 == "go" {print $$2}' $(BUNDLE)/go.mod); \
 	export GOTOOLCHAIN=go$$gover; \
 	go version; \
-	printf 'module linkcheck\n\ngo %s\n\nrequire %s v0.0.0\n\nreplace %s => %s\n' \
-		"$$gover" $(MODULE) $(MODULE) $(abspath $(BUNDLE)) > "$$tmp/go.mod"; \
+	printf 'module linkcheck\n\ngo %s\n' "$$gover" > "$$tmp/go.mod"; \
+	for mod in $$(cd $(BUNDLE) && find . -name go.mod); do \
+		dir=$${mod%/go.mod}; \
+		printf 'require %s%s v0.0.0\nreplace %s%s => %s%s\n' $(MODULE) "$${dir#.}" $(MODULE) "$${dir#.}" $(abspath $(BUNDLE)) "$${dir#.}" >> "$$tmp/go.mod"; \
+	done; \
 	printf 'package main\n\nimport (\n\t"fmt"\n\n\t"%s"\n)\n\nfunc main() {\n\tfmt.Println(linuxwasm2go.KernelDigest, linuxwasm2go.Start != nil, len(linuxwasm2go.Initrd))\n}\n' \
 		$(MODULE) > "$$tmp/main.go"; \
+	(cd "$$tmp" && go mod tidy); \
 	for target in $(LINK_TARGETS); do \
 		echo "==> link $$target"; \
 		(cd "$$tmp" && GOOS=$${target%/*} GOARCH=$${target#*/} GOAMD64=v2 CGO_ENABLED=0 go build -o /dev/null .); \
@@ -120,7 +290,9 @@ release:
 
 ## print-inputs: the inputs of the bundle, for the release notes.
 print-inputs:
-	@echo "- Kernel module: \`$(UNKERNEL_ASSET)\` of [$(UNKERNEL_REPO) $(UNKERNEL_RELEASE)](https://github.com/$(UNKERNEL_REPO)/releases/tag/$(UNKERNEL_RELEASE)), sha256 \`$(UNKERNEL_SHA256)\`"
-	@echo "- Rewrite: \`cmd/kwslots -funcs $(KW_SLOTS)\` (each calls through a function table slot a host can replace); translated module sha256 \`$$(shasum -a 256 $(KERNEL) | cut -d ' ' -f 1)\`"
-	@echo "- Translator: \`$$(go list -m -f '{{.Path}} {{.Version}}' github.com/goccy/wasm2go)\`, with \`-entry-exports $(ENTRY_EXPORTS) -step-budget\`"
+	@echo "- Kernel: unkernel's uniprocessor kernel (wasm64) and base initramfs, built from [pithings/unkernel@$(UNKERNEL_COMMIT)]($(UNKERNEL_REPO:.git=)/commit/$(UNKERNEL_COMMIT)) by its \`kernel/build.sh kernel\` and \`guest/build.sh base\` (\`KW_RELEASE=1\`) with \`$$(clang --version | head -1)\` and Zig \`$$(zig version)\`; vmlinux sha256 \`$$(shasum -a 256 $(VMLINUX) | cut -d ' ' -f 1)\`"
+	@. $(abspath $(BASE_PINS)); echo "- busybox: Alpine's \`$$BUSYBOX_STATIC_APK\` (v$$BUSYBOX_ALPINE, sha256 \`$$BUSYBOX_STATIC_SHA256\`), from this repository's \`$(DOWNLOADS)/\`"
+	@echo "- Optimisation: \`wasm-opt -g -O2\` ($$($(BINARYEN_WASM_OPT) --version)), as unkernel optimises its kernel, without the lowering to a 32-bit memory"
+	@echo "- Rewrite: \`cmd/kwslots -funcs $(KW_SLOTS) -max-memory $(KERNEL_MAX_MEMORY)\` (each calls through a function table slot a host can replace; the memory's maximum); translated module sha256 \`$$(shasum -a 256 $(KERNEL) | cut -d ' ' -f 1)\`"
+	@echo "- Translator: \`$$(go list -m -f '{{.Path}} {{.Version}}' github.com/goccy/wasm2go)\`, with \`-entry-exports $(ENTRY_EXPORTS) -step-budget -memory64-instance-limit\`"
 	@echo "- Go: \`$$(go env GOVERSION)\`"

@@ -2,16 +2,23 @@
 // guest CPU's interface (include/kw_emu.h of unkernel) call through
 // entries of the function table that a host can replace: their slots.
 //
-//	kwslots -in unkernel-up.wasm -out kernel.wasm -go kwslots.go \
-//		-funcs kw_run,kw_set_pgd,kw_flush_tlb_all,kw_flush_tlb_range
+//	kwslots -in vmlinux -out kernel.wasm -go kwslots.go \
+//		-funcs kw_run,kw_set_pgd,kw_flush_tlb_all,kw_flush_tlb_range \
+//		-max-memory 68719476736
 //
 // Each function's body moves into a new function, appended after the
 // module's own (so that no function index changes) and named
 // "kwemu.<name>", which a new entry at the end of table 0 holds; the
-// function itself becomes a call_indirect through that entry. As long as
-// nothing replaces the entries the kernel runs as before. A host that
+// function itself becomes a call_indirect through that entry. Table 0 may
+// have 32-bit or 64-bit (table64) indexes. As long as nothing replaces
+// the entries the kernel runs as before. A host that
 // puts a function of the same type in an entry runs that part of the
 // guest CPU itself, and keeps what the entry held to call kwemu's.
+//
+// -max-memory, when given, sets the maximum of the memory the module
+// imports, a memory64, to that many bytes (a whole number of 64 KiB wasm
+// pages): the most memory a host may give the kernel, which reads only the
+// size it is given (memory.size), never the maximum.
 //
 // -go writes a Go file of the bundle's package that states each slot's
 // table index: kw_run's is KWRunSlot, kw_flush_tlb_all's
@@ -37,23 +44,24 @@ func main() {
 	goOut := flag.String("go", "", "the Go file stating the slots")
 	pkg := flag.String("pkg", "linuxwasm2go", "the Go file's package")
 	funcs := flag.String("funcs", "", "the functions, comma-separated")
+	maxMemory := flag.Uint64("max-memory", 0, "the maximum of the imported memory, in bytes (0: unchanged)")
 	flag.Parse()
 	if *in == "" || *out == "" || *goOut == "" || *funcs == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*in, *out, *goOut, *pkg, strings.Split(*funcs, ",")); err != nil {
+	if err := run(*in, *out, *goOut, *pkg, strings.Split(*funcs, ","), *maxMemory); err != nil {
 		fmt.Fprintln(os.Stderr, "kwslots:", err)
 		os.Exit(1)
 	}
 }
 
-func run(in, out, goOut, pkg string, names []string) error {
+func run(in, out, goOut, pkg string, names []string, maxMemory uint64) error {
 	module, err := os.ReadFile(in)
 	if err != nil {
 		return err
 	}
-	rewritten, slots, err := rewrite(module, names)
+	rewritten, slots, err := rewrite(module, names, maxMemory)
 	if err != nil {
 		return err
 	}
@@ -170,9 +178,10 @@ func keptName(name string) string { return "kwemu." + name }
 
 // rewrite moves the body of each named function into a new function
 // held by a new entry at the end of table 0, and makes the function call
-// through that entry. It returns the module and the entries' indexes, in
-// the order of names.
-func rewrite(module []byte, names []string) ([]byte, []uint32, error) {
+// through that entry, and, when maxMemory is not 0, sets the maximum of
+// the imported memory to maxMemory bytes. It returns the module and the
+// entries' indexes, in the order of names.
+func rewrite(module []byte, names []string, maxMemory uint64) ([]byte, []uint32, error) {
 	if len(names) == 0 {
 		return nil, nil, errors.New("no function to rewrite")
 	}
@@ -219,6 +228,15 @@ func rewrite(module []byte, names []string) ([]byte, []uint32, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if maxMemory != 0 {
+		importSec := find(secImport)
+		if importSec == nil {
+			return nil, nil, errors.New("the module imports no memory")
+		}
+		if importSec.payload, err = setMemoryMax(importSec.payload, maxMemory); err != nil {
+			return nil, nil, err
+		}
+	}
 	funcTypes, err := u32Vec(funcSec.payload)
 	if err != nil {
 		return nil, nil, fmt.Errorf("function section: %w", err)
@@ -236,15 +254,21 @@ func rewrite(module []byte, names []string) ([]byte, []uint32, error) {
 	defined := uint32(len(funcTypes))
 
 	// Table 0 gets one more entry per function: its slot.
-	newTable, first, err := growTable(tableSec.payload, uint32(len(names)))
+	newTable, first, index64, err := growTable(tableSec.payload, uint32(len(names)))
 	if err != nil {
 		return nil, nil, err
 	}
 	tableSec.payload = newTable
+	// An index into table 0, in call_indirect and in an element segment's
+	// offset, is an i64 in a table64 and an i32 otherwise.
+	indexConst := byte(0x41) // i32.const
+	if index64 {
+		indexConst = 0x42 // i64.const
+	}
 
 	slots := make([]uint32, len(names))
 	moves := make([]move, len(names))
-	seg := []byte{0x00, 0x41}
+	seg := []byte{0x00, indexConst}
 	seg = appendSleb(seg, int64(first))
 	seg = append(seg, 0x0b)
 	seg = binary.AppendUvarint(seg, uint64(len(names)))
@@ -274,7 +298,7 @@ func rewrite(module []byte, names []string) ([]byte, []uint32, error) {
 			body = append(body, 0x20) // local.get
 			body = binary.AppendUvarint(body, uint64(p))
 		}
-		body = append(body, 0x41) // i32.const
+		body = append(body, indexConst)
 		body = appendSleb(body, int64(slot))
 		body = append(body, 0x11) // call_indirect
 		body = binary.AppendUvarint(body, uint64(typeIndex))
@@ -383,6 +407,77 @@ func importedFuncs(s *section) (uint32, error) {
 	return funcs, nil
 }
 
+// setMemoryMax returns the import section imports with the maximum of the
+// memory it imports, which must be the only one and a memory64, set to
+// maxMemory bytes, a whole number of wasm pages no fewer than the memory's
+// minimum.
+func setMemoryMax(imports []byte, maxMemory uint64) ([]byte, error) {
+	const wasmPage = 64 << 10
+	if maxMemory%wasmPage != 0 {
+		return nil, fmt.Errorf("-max-memory %d is not a whole number of 64 KiB pages", maxMemory)
+	}
+	r := reader{b: imports}
+	n, err := r.u32()
+	if err != nil {
+		return nil, err
+	}
+	out := binary.AppendUvarint(nil, uint64(n))
+	memories := 0
+	for range n {
+		start := r.i
+		if _, err := r.name(); err != nil {
+			return nil, err
+		}
+		if _, err := r.name(); err != nil {
+			return nil, err
+		}
+		kind, err := r.byte()
+		if err != nil {
+			return nil, err
+		}
+		switch kind {
+		case 0x00: // function
+			_, err = r.u32()
+		case 0x01:
+			return nil, errors.New("the module imports a table")
+		case 0x02: // memory
+			out = append(out, r.b[start:r.i]...)
+			l, err := r.limits()
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case !l.index64():
+				return nil, errors.New("the imported memory is not a memory64")
+			case maxMemory/wasmPage < l.min:
+				return nil, fmt.Errorf("-max-memory %d is below the memory's minimum, %d pages", maxMemory, l.min)
+			}
+			l.flags |= 0x01 // a maximum
+			l.max = maxMemory / wasmPage
+			out = l.append(out)
+			memories++
+			continue
+		case 0x03: // global
+			if _, err = r.byte(); err == nil {
+				_, err = r.byte()
+			}
+		default:
+			return nil, fmt.Errorf("import of kind %d", kind)
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r.b[start:r.i]...)
+	}
+	if !r.done() {
+		return nil, errors.New("the import section runs on past its imports")
+	}
+	if memories != 1 {
+		return nil, fmt.Errorf("the module imports %d memories, not one", memories)
+	}
+	return out, nil
+}
+
 // funcIndex finds a function by its name in the name section.
 func funcIndex(names []byte, want string) (uint32, error) {
 	r := reader{b: names}
@@ -475,41 +570,45 @@ func paramCount(types []byte, index uint32) (uint32, error) {
 	panic("unreachable")
 }
 
-// growTable adds n entries to table 0 and returns the section and the
-// first new entry's index.
-func growTable(tables []byte, n uint32) ([]byte, uint32, error) {
+// growTable adds n entries to table 0 and returns the section, the
+// first new entry's index, and whether table 0 has 64-bit indexes.
+func growTable(tables []byte, n uint32) ([]byte, uint32, bool, error) {
 	r := reader{b: tables}
 	count, err := r.u32()
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	if count == 0 {
-		return nil, 0, errors.New("the module has no table")
+		return nil, 0, false, errors.New("the module has no table")
 	}
 	ref, err := r.byte()
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	if ref != 0x70 {
-		return nil, 0, fmt.Errorf("table 0 holds 0x%02x, not funcref", ref)
+		return nil, 0, false, fmt.Errorf("table 0 holds 0x%02x, not funcref", ref)
 	}
 	l, err := r.limits()
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
-	if uint64(l.min)+uint64(n) > 0xffffffff || (l.hasMax && l.max < l.min) {
-		return nil, 0, errors.New("table 0 cannot grow")
+	if l.shared() {
+		return nil, 0, false, errors.New("table 0 has the limits of a shared memory")
 	}
-	first := l.min
-	l.min += n
-	if l.hasMax && l.max < l.min {
+	// The slots are stated as Go constants of at most 32 bits.
+	if l.min > 0xffffffff-uint64(n) || (l.hasMax() && l.max < l.min) {
+		return nil, 0, false, errors.New("table 0 cannot grow")
+	}
+	first := uint32(l.min)
+	l.min += uint64(n)
+	if l.hasMax() && l.max < l.min {
 		l.max = l.min
 	}
 	out := binary.AppendUvarint(nil, uint64(count))
 	out = append(out, ref)
 	out = l.append(out)
 	out = append(out, r.b[r.i:]...)
-	return out, first, nil
+	return out, first, l.index64(), nil
 }
 
 type elemSegments struct {
@@ -680,6 +779,20 @@ func (r *reader) u32() (uint32, error) {
 	return uint32(v), nil
 }
 
+func (r *reader) u32As64() (uint64, error) {
+	v, err := r.u32()
+	return uint64(v), err
+}
+
+func (r *reader) u64() (uint64, error) {
+	v, n := binary.Uvarint(r.b[r.i:])
+	if n <= 0 {
+		return 0, errors.New("bad LEB128 number")
+	}
+	r.i += n
+	return v, nil
+}
+
 func (r *reader) sized() ([]byte, error) {
 	n, err := r.u32()
 	if err != nil {
@@ -698,26 +811,37 @@ func (r *reader) name() (string, error) {
 	return string(b), err
 }
 
+// limits are the limits of a table or a memory. Bit 0 of flags says that
+// there is a maximum, bit 1 that the memory is shared, and bit 2 that the
+// table or memory has 64-bit indexes (table64, memory64), whose bounds
+// may pass 32 bits.
 type limits struct {
-	min, max uint32
-	hasMax   bool
+	flags    byte
+	min, max uint64
 }
+
+func (l limits) hasMax() bool  { return l.flags&0x01 != 0 }
+func (l limits) shared() bool  { return l.flags&0x02 != 0 }
+func (l limits) index64() bool { return l.flags&0x04 != 0 }
 
 func (r *reader) limits() (limits, error) {
 	flags, err := r.byte()
 	if err != nil {
 		return limits{}, err
 	}
-	if flags > 1 {
+	if flags > 0x07 {
 		return limits{}, fmt.Errorf("limits of form 0x%02x", flags)
 	}
-	var l limits
-	if l.min, err = r.u32(); err != nil {
+	l := limits{flags: flags}
+	bound := r.u32As64
+	if l.index64() {
+		bound = r.u64
+	}
+	if l.min, err = bound(); err != nil {
 		return limits{}, err
 	}
-	if flags == 1 {
-		l.hasMax = true
-		if l.max, err = r.u32(); err != nil {
+	if l.hasMax() {
+		if l.max, err = bound(); err != nil {
 			return limits{}, err
 		}
 	}
@@ -725,11 +849,11 @@ func (r *reader) limits() (limits, error) {
 }
 
 func (l limits) append(b []byte) []byte {
-	if !l.hasMax {
-		return binary.AppendUvarint(append(b, 0), uint64(l.min))
+	b = binary.AppendUvarint(append(b, l.flags), l.min)
+	if l.hasMax() {
+		b = binary.AppendUvarint(b, l.max)
 	}
-	b = binary.AppendUvarint(append(b, 1), uint64(l.min))
-	return binary.AppendUvarint(b, uint64(l.max))
+	return b
 }
 
 func u32Vec(b []byte) ([]uint32, error) {

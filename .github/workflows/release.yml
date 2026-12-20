@@ -8,16 +8,20 @@ name: release
 #
 # Assets:
 #   * linux_wasm2go.tar.gz  — the Go module github.com/goccy/linuxwasm2go: the
-#                             kernel module translated by wasm2go, its
-#                             initramfs and command line, its digest, go.mod
-#                             and bundle.go. The linuxwasm2go module repo
-#                             downloads and extracts it.
+#                             kernel module translated by wasm2go, the base
+#                             initramfs and the command line, the module's
+#                             digest, go.mod and bundle.go. The linuxwasm2go
+#                             module repo downloads and extracts it.
 #   * linux_wasm2go.sha256  — sha256 manifest of the tarball contents; doubles
 #                             as the attestation subject-checksums, so any
 #                             extracted file verifies individually.
 #
-# The kernel module itself is unkernel's (pithings/unkernel), downloaded and
-# checked against the digest the Makefile pins; it is not republished here.
+# The kernel and the base initramfs are built here from the source of the
+# unkernel (pithings/unkernel) commit the Makefile pins, with unkernel's own
+# build, including its patched wasm-ld: nothing comes from a cache or from
+# unkernel's releases. The base initramfs's busybox is Alpine's package,
+# the copy in downloads/ of the one unkernel pins. The kernel module itself
+# is not republished.
 #
 # Releasing lives ONLY here, never in build.yml — so pull requests and main
 # pushes build and verify but never publish. No `tags:` trigger in build.yml
@@ -34,7 +38,9 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    # The release unkernel's CI builds on, and the one its clang packages
+    # (apt.llvm.org's noble repository) are for.
+    runs-on: ubuntu-24.04
     steps:
       - name: Free disk space on the runner
         # The translation and the link check fill the Go build cache with
@@ -59,8 +65,15 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: Translate the kernel module
-        run: go version && make bundle
+      # unkernel's build tools, and its patched wasm-ld built here (about an
+      # hour), not restored from a cache that another run filled.
+      - uses: ./.github/actions/unkernel-toolchain
+        with:
+          cache: "false"
+
+      # The bundle's modules require one another at the release's tag.
+      - name: Build the kernel and translate it
+        run: go version && make bundle BUNDLE_VERSION="$GITHUB_REF_NAME"
 
       - name: Write the release notes
         run: make -s print-inputs > "$RUNNER_TEMP/notes.md" && cat "$RUNNER_TEMP/notes.md"
