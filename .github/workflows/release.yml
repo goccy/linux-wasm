@@ -18,10 +18,13 @@ name: release
 #
 # The kernel and the base initramfs are built here from the source of the
 # unkernel (pithings/unkernel) commit the Makefile pins, with unkernel's own
-# build, including its patched wasm-ld: nothing comes from a cache or from
-# unkernel's releases. The base initramfs's busybox is Alpine's package,
-# the copy in downloads/ of the one unkernel pins. The kernel module itself
-# is not republished.
+# build: nothing comes from unkernel's releases. Two things come from the
+# Actions caches build.yml fills on main: unkernel's patched wasm-ld, keyed
+# by the LLVM commit and unkernel's patches it is built from (built here
+# when the cache holds none), and Zig with its build cache, whose entries
+# are keyed by the hashes of their inputs. The base initramfs's busybox is
+# Alpine's package, the copy in downloads/ of the one unkernel pins. The
+# kernel module itself is not republished.
 #
 # Releasing lives ONLY here, never in build.yml — so pull requests and main
 # pushes build and verify but never publish. No `tags:` trigger in build.yml
@@ -65,11 +68,10 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      # unkernel's build tools, and its patched wasm-ld built here (about an
-      # hour), not restored from a cache that another run filled.
+      # unkernel's build tools, and its patched wasm-ld and Zig's cache from
+      # the Actions cache where it holds them (building the wasm-ld takes
+      # about an hour).
       - uses: ./.github/actions/unkernel-toolchain
-        with:
-          cache: "false"
 
       - name: Build the kernel and translate it
         run: go version && make bundle
