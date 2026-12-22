@@ -124,9 +124,10 @@ make release     # stage release/linux_wasm2go.tar.gz and release/linux_wasm2go.
 CI (`.github/workflows/build.yml`) runs the same steps on pull requests and on
 main and uploads the staged assets as a workflow artifact, keeping unkernel's
 patched wasm-ld in the Actions cache; only `release.yml`, on a `v*` tag,
-attests and publishes them, and it builds everything, the wasm-ld included,
-from source. Both run the link check on the Go the bundle's `go.mod`
-declares, the oldest its users may have.
+attests and publishes them. It builds from source too, but takes the patched
+wasm-ld (built from the same LLVM commit and patches) and Zig's build cache
+from the same caches when they hold them. Both run the link check on the Go
+the bundle's `go.mod` declares, the oldest its users may have.
 
 ## Verifying a release
 
