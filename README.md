@@ -47,13 +47,15 @@ cmd/modulesize   # verifies that the bundle fits the go command's limit for a mo
 .github/actions/unkernel-toolchain  # CI: unkernel's build tools and patched wasm-ld
 ```
 
-The kernel is unkernel's uniprocessor kernel, built from the source of the
+The kernel is unkernel's SMP kernel (`CONFIG_SMP`: up to 16 CPUs, each an
+instance of the module on one shared memory, which the host starts when the
+kernel asks for it), built from the source of the
 pithings/unkernel commit the Makefile pins (`UNKERNEL_COMMIT`, the commit of
 an unkernel release) by unkernel's own build: `make source` checks out that
 commit into `build/_unkernel/`, `make vmlinux` runs its `kernel/build.sh
-kernel`, which builds unkernel's toolchain (a wasm-ld with unkernel's patches,
+smp`, which builds unkernel's toolchain (a wasm-ld with unkernel's patches,
 built from LLVM sources the first time, about an hour), the Linux tree with
-unkernel's patches, kwemu (the guest CPU) and the kernel, and `make base` runs
+unkernel's patches, kwemu (the guest CPU, built with atomics) and the kernel, and `make base` runs
 its `guest/build.sh base` for the base initramfs, as unkernel's releases build
 it (`KW_RELEASE=1`). The pins of those inputs (Linux, LLVM, busybox and the
 others) are unkernel's, in its `kernel/build.sh` and its `pins.sh` files
@@ -81,8 +83,11 @@ unkernel's releases ship, which its build lowers to a 32-bit memory and table
 runs it through the same `wasm-opt -g -O2` (the Binaryen release unkernel's
 build fetches and pins) that unkernel's build gives the kernel it ships, without
 the lowering (on the kernel it ships, lowered and run in Node, unkernel measured
-that optimisation to make it about 4% smaller and 3.5% faster). The kernel's
-memory is imported; a host cannot give the kernel more than its maximum.
+that optimisation to make it about 4% smaller and 3.5% faster), except that
+kw_run stays a function of its own (`--no-inline=kw_run`): in the SMP kernel
+`-O2` would inline it into its one caller, and `cmd/kwslots` routes it through
+a table slot (below). The kernel's memory is imported (and shared); a host
+cannot give the kernel more than its maximum.
 
 Before translation, `cmd/kwslots` rewrites two things in it. The memory's
 maximum becomes 64 GiB (`KERNEL_MAX_MEMORY` of the Makefile), where unkernel's
