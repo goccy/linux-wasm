@@ -3,12 +3,14 @@
 # result, the Go module github.com/goccy/linuxwasm2go, with
 # build-provenance attestations.
 
-# The kernel is unkernel's uniprocessor kernel, built from the source of
-# one pithings/unkernel commit with unkernel's own build (kernel/build.sh):
-# vmlinux, the wasm64 module (memory64 and table64), not the copy lowered
-# to a 32-bit memory that unkernel's releases ship, so the kernel's memory
-# may pass 4 GiB: up to the maximum its memory import declares. The
-# commit is that of the release v0.3.0-261211-8c60aa6.
+# The kernel is unkernel's SMP kernel (CONFIG_SMP, kw_defconfig with
+# kw_smp.config: up to 16 CPUs, each an instance of the module on one shared
+# memory, which the host starts when the kernel asks), built from the source
+# of one pithings/unkernel commit with unkernel's own build
+# (kernel/build.sh): vmlinux, the wasm64 module (memory64 and table64), not
+# the copy lowered to a 32-bit memory that unkernel's releases ship, so the
+# kernel's memory may pass 4 GiB: up to the maximum its memory import
+# declares. The commit is that of the release v0.3.0-261211-8c60aa6.
 UNKERNEL_REPO   ?= https://github.com/pithings/unkernel.git
 UNKERNEL_COMMIT ?= 8c60aa603a3e57e385b2abc7217702faf9a6cf81
 
@@ -40,8 +42,11 @@ CMDLINE := console=hvc0 rdinit=/init
 KW_SLOTS := kw_run,kw_set_pgd,kw_flush_tlb_all,kw_flush_tlb_range
 
 # The exports the host calls into the kernel: the dead-code roots, and the
-# only exports that get a wrapper.
-ENTRY_EXPORTS := _start,ret_from_fork,kw_resume,wasm_host_irqs
+# only exports that get a wrapper. kw_secondary_entry and
+# kw_secondary_resume start a CPU other than the first on its idle task (at
+# boot, and after a restore), and __wasm_init_memory_flag is the word whose
+# address the host gives the kernel (wasm_init_flag).
+ENTRY_EXPORTS := _start,ret_from_fork,kw_resume,wasm_host_irqs,kw_secondary_entry,kw_secondary_resume,__wasm_init_memory_flag
 
 # The Go module the bundle is: module/ holds its go.mod and the files it
 # has besides what wasm2go writes (bundle.go). The go command takes no
@@ -53,7 +58,7 @@ BUILD   := build
 # in the checkout's vendor/ directory. The checkout is inside this module,
 # so its directory's name starts with _, which the go command skips.
 UNKERNEL  := $(BUILD)/_unkernel
-VMLINUX   := $(UNKERNEL)/vendor/build/kernel/vmlinux
+VMLINUX   := $(UNKERNEL)/vendor/build/kernel-smp/vmlinux
 # The Binaryen wasm-opt unkernel's build pins and fetches (kernel/build.sh
 # binaryen) to lower its kernel.
 BINARYEN_WASM_OPT := $(UNKERNEL)/vendor/toolchain/binaryen/bin/wasm-opt
@@ -83,7 +88,7 @@ BUNDLE  := $(BUILD)/linuxwasm2go
 RELEASE := release
 
 # link-check links a program that uses the bundle for every target its
-# assembly serves (amd64 with GOAMD64=v2, and arm64).
+# assembly serves (amd64 at Go's default GOAMD64, and arm64).
 LINK_TARGETS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 .PHONY: all source vmlinux binaryen optimize downloads add-download base kernel bundle link-check release print-inputs FORCE
@@ -120,14 +125,14 @@ source:
 	fi
 
 ## vmlinux: build unkernel's toolchain (a patched wasm-ld; about an hour the
-## first time) and its uniprocessor kernel with kwemu, on a Linux host with
-## the prerequisites unkernel's setup.sh --check lists. kernel/build.sh
-## builds incrementally, so this runs it every time; vmlinux changes only
-## when something it is built from does.
+## first time) and its SMP kernel with kwemu built with atomics, on a Linux
+## host with the prerequisites unkernel's setup.sh --check lists.
+## kernel/build.sh builds incrementally, so this runs it every time; vmlinux
+## changes only when something it is built from does.
 vmlinux: $(VMLINUX)
 
 $(VMLINUX): source FORCE
-	cd $(UNKERNEL) && $(UNKERNEL_ENV) ./setup.sh --check && $(UNKERNEL_ENV) KW_SMP=0 kernel/build.sh kernel
+	cd $(UNKERNEL) && $(UNKERNEL_ENV) ./setup.sh --check && $(UNKERNEL_ENV) kernel/build.sh smp
 
 ## binaryen: fetch the Binaryen release unkernel pins (kernel/build.sh
 ## binaryen). Its lowering may take another wasm-opt (one on PATH); this
@@ -141,11 +146,13 @@ $(BINARYEN_WASM_OPT): | source
 ## does when it lowers the kernel it ships (-g -O2: the name section kept;
 ## on that kernel, lowered and run in Node, unkernel measured it about 4%
 ## smaller and 3.5% faster), but without --memory64-lowering and
-## --table64-lowering.
+## --table64-lowering, and with kw_run kept a function of its own
+## (--no-inline): -O2 inlines it into its one caller in the SMP kernel, and
+## cmd/kwslots routes it through a table slot.
 optimize: $(OPTIMIZED)
 
 $(OPTIMIZED): $(VMLINUX) $(BINARYEN_WASM_OPT)
-	$(BINARYEN_WASM_OPT) $(VMLINUX) -g -O2 -o $@.tmp
+	$(BINARYEN_WASM_OPT) $(VMLINUX) -g --no-inline=kw_run -O2 -o $@.tmp
 	mv $@.tmp $@
 
 ## downloads: put the copy of the busybox-static package in $(DOWNLOADS)
@@ -265,7 +272,7 @@ link-check:
 		$(MODULE) > "$$tmp/main.go"; \
 	for target in $(LINK_TARGETS); do \
 		echo "==> link $$target"; \
-		(cd "$$tmp" && GOOS=$${target%/*} GOARCH=$${target#*/} GOAMD64=v2 CGO_ENABLED=0 go build -o /dev/null .); \
+		(cd "$$tmp" && GOOS=$${target%/*} GOARCH=$${target#*/} CGO_ENABLED=0 go build -o /dev/null .); \
 	done
 
 ## release: stage the release assets: the bundle as a tarball, and the
@@ -279,9 +286,9 @@ release:
 
 ## print-inputs: the inputs of the bundle, for the release notes.
 print-inputs:
-	@echo "- Kernel: unkernel's uniprocessor kernel (wasm64) and base initramfs, built from [pithings/unkernel@$(UNKERNEL_COMMIT)]($(UNKERNEL_REPO:.git=)/commit/$(UNKERNEL_COMMIT)) by its \`kernel/build.sh kernel\` and \`guest/build.sh base\` (\`KW_RELEASE=1\`) with \`$$(clang --version | head -1)\` and Zig \`$$(zig version)\`; vmlinux sha256 \`$$(shasum -a 256 $(VMLINUX) | cut -d ' ' -f 1)\`"
+	@echo "- Kernel: unkernel's SMP kernel (wasm64) and base initramfs, built from [pithings/unkernel@$(UNKERNEL_COMMIT)]($(UNKERNEL_REPO:.git=)/commit/$(UNKERNEL_COMMIT)) by its \`kernel/build.sh smp\` and \`guest/build.sh base\` (\`KW_RELEASE=1\`) with \`$$(clang --version | head -1)\` and Zig \`$$(zig version)\`; vmlinux sha256 \`$$(shasum -a 256 $(VMLINUX) | cut -d ' ' -f 1)\`"
 	@. $(abspath $(BASE_PINS)); echo "- busybox: Alpine's \`$$BUSYBOX_STATIC_APK\` (v$$BUSYBOX_ALPINE, sha256 \`$$BUSYBOX_STATIC_SHA256\`), from this repository's \`$(DOWNLOADS)/\`"
-	@echo "- Optimisation: \`wasm-opt -g -O2\` ($$($(BINARYEN_WASM_OPT) --version)), as unkernel optimises its kernel, without the lowering to a 32-bit memory"
+	@echo "- Optimisation: \`wasm-opt -g --no-inline=kw_run -O2\` ($$($(BINARYEN_WASM_OPT) --version)), as unkernel optimises its kernel, without the lowering to a 32-bit memory and with kw_run kept a function"
 	@echo "- Rewrite: \`cmd/kwslots -funcs $(KW_SLOTS) -max-memory $(KERNEL_MAX_MEMORY)\` (each calls through a function table slot a host can replace; the memory's maximum); translated module sha256 \`$$(shasum -a 256 $(KERNEL) | cut -d ' ' -f 1)\`"
 	@echo "- Translator: \`$$(go list -m -f '{{.Path}} {{.Version}}' github.com/goccy/wasm2go)\`, with \`-entry-exports $(ENTRY_EXPORTS) -step-budget -memory64-instance-limit\`"
 	@echo "- Go: \`$$(go env GOVERSION)\`"
