@@ -21,7 +21,7 @@ stages the assets `.github/workflows/release.yml` publishes on a `v*` tag:
 
 The bundle is one module. The go command takes no module whose files come
 to more than 500 MiB, and the translation is not far below that (about
-480 MiB), so `make bundle` ends with `cmd/modulesize`, which fails when the
+426 MiB), so `make bundle` ends with `cmd/modulesize`, which fails when the
 bundle is past the limit. (Release v0.3.0 was past it, and made each package
 below the root a module of its own, tagged `base/v0.3.0`, `p0/v0.3.0`, …;
 later releases have the root module only.)

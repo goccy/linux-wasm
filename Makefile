@@ -88,7 +88,7 @@ BUNDLE  := $(BUILD)/linuxwasm2go
 RELEASE := release
 
 # link-check links a program that uses the bundle for every target its
-# assembly serves (amd64 with GOAMD64=v2, and arm64).
+# assembly serves (amd64 at Go's default GOAMD64, and arm64).
 LINK_TARGETS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 .PHONY: all source vmlinux binaryen optimize downloads add-download base kernel bundle link-check release print-inputs FORCE
@@ -272,7 +272,7 @@ link-check:
 		$(MODULE) > "$$tmp/main.go"; \
 	for target in $(LINK_TARGETS); do \
 		echo "==> link $$target"; \
-		(cd "$$tmp" && GOOS=$${target%/*} GOARCH=$${target#*/} GOAMD64=v2 CGO_ENABLED=0 go build -o /dev/null .); \
+		(cd "$$tmp" && GOOS=$${target%/*} GOARCH=$${target#*/} CGO_ENABLED=0 go build -o /dev/null .); \
 	done
 
 ## release: stage the release assets: the bundle as a tarball, and the
