@@ -320,8 +320,7 @@ link-check:
 	done
 
 ## release: stage the release assets: the bundle as a tarball, and the
-## sha256 manifest of its files, which is also what release.yml attests
-## (one attestation whose subjects are every file of the bundle).
+## sha256 manifest of its files. release.yml attests both.
 ## $(RELEASE) must not exist yet.
 release:
 	mkdir $(RELEASE)
