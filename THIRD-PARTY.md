@@ -10,12 +10,12 @@ has a copy of this file and of the GPL-2.0 text (`COPYING`; linux-wasm's
 Every input is pinned: the commit of
 [pithings/unkernel](https://github.com/pithings/unkernel) (linux-wasm's
 Makefile, `UNKERNEL_COMMIT`, which each release's notes name with the other
-inputs) and what that commit pins. How the bundle is built from them is in
-linux-wasm.
+inputs), the changes to it in linux-wasm's `patches/`, if any, and what that
+commit pins. How the bundle is built from them is in linux-wasm.
 
 ## The kernel (`linuxwasm2go.go`, `alias.go`, `base/`, `p*/`, `data.bin`)
 
-unkernel's uniprocessor kernel, translated into Go by
+unkernel's SMP kernel, translated into Go by
 [wasm2go](https://github.com/goccy/wasm2go). It is distributed under
 GPL-2.0-only, the Linux kernel's license (`COPYING` in the bundle).
 

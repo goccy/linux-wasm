@@ -3,7 +3,7 @@
 // entries of the function table that a host can replace: their slots.
 //
 //	kwslots -in vmlinux -out kernel.wasm -go kwslots.go \
-//		-funcs kw_run,kw_set_pgd,kw_flush_tlb_all,kw_flush_tlb_range \
+//		-funcs kw_run,kw_set_pgd,kw_flush_tlb_all,kw_flush_tlb_range,kw_x64_run,kw_x64_code_written \
 //		-max-memory 68719476736
 //
 // Each function's body moves into a new function, appended after the

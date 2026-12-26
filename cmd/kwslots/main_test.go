@@ -234,11 +234,13 @@ func TestLimitsBounds(t *testing.T) {
 
 func TestConstName(t *testing.T) {
 	for name, want := range map[string]string{
-		"kw_run":             "KWRunSlot",
-		"kw_set_pgd":         "KWSetPgdSlot",
-		"kw_flush_tlb_all":   "KWFlushTLBAllSlot",
-		"kw_flush_tlb_range": "KWFlushTLBRangeSlot",
-		"kw_set_isa":         "KWSetISASlot",
+		"kw_run":              "KWRunSlot",
+		"kw_set_pgd":          "KWSetPgdSlot",
+		"kw_flush_tlb_all":    "KWFlushTLBAllSlot",
+		"kw_flush_tlb_range":  "KWFlushTLBRangeSlot",
+		"kw_x64_run":          "KWX64RunSlot",
+		"kw_x64_code_written": "KWX64CodeWrittenSlot",
+		"kw_set_isa":          "KWSetISASlot",
 	} {
 		if got, err := constName(name); err != nil || got != want {
 			t.Errorf("constName(%q) = %q, %v; want %q", name, got, err, want)
