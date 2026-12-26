@@ -12,9 +12,8 @@ name: release
 #                             initramfs and the command line, the module's
 #                             digest, go.mod and bundle.go. The linuxwasm2go
 #                             module repo downloads and extracts it.
-#   * linux_wasm2go.sha256  — sha256 manifest of the tarball contents; doubles
-#                             as the attestation subject-checksums, so any
-#                             extracted file verifies individually.
+#   * linux_wasm2go.sha256  — sha256 manifest of the tarball contents: attested,
+#                             it vouches for every extracted file.
 #
 # The kernel and the base initramfs are built here from the source of the
 # unkernel (pithings/unkernel) commit the Makefile pins, with the changes in
@@ -90,12 +89,16 @@ jobs:
         run: make release
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        # One attestation whose subjects are the per-file digests in the
-        # manifest, so any file extracted from the tarball verifies.
+        # The subjects are the assets, not the bundle's files: an
+        # attestation takes at most 1024 subjects, and the bundle has more
+        # files. Each file verifies through the manifest, which has its
+        # digest.
         # Skipped on a private repo (the attestations API rejects those).
         if: github.event.repository.visibility == 'public'
         with:
-          subject-checksums: release/linux_wasm2go.sha256
+          subject-path: |
+            release/linux_wasm2go.tar.gz
+            release/linux_wasm2go.sha256
 
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:

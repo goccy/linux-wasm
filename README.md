@@ -19,7 +19,7 @@ stages the assets `.github/workflows/release.yml` publishes on a `v*` tag:
 | File | What |
 | --- | --- |
 | `linux_wasm2go.tar.gz` | The module `github.com/goccy/linuxwasm2go`: the kernel module (as rewritten, see below) translated by wasm2go (`linuxwasm2go.go`, `alias.go`, `base/`, `p0/`…, `data.bin`), unkernel's base initramfs (`initrd.cpio`) and the kernel command line (`cmdline`), the SHA-256 of the module translated (`kernel.sha256`), the table slots of the guest CPU's functions (`kwslots.go`), `go.mod`, `bundle.go` and `COPYING` (the GPL-2.0 text) from `module/`, and `THIRD-PARTY.md`. linuxwasm2go downloads and extracts it. |
-| `linux_wasm2go.sha256` | The sha256 manifest of the tarball's files. It is also the subject list of the release's attestation, so each extracted file verifies on its own. |
+| `linux_wasm2go.sha256` | The sha256 manifest of the tarball's files. The release's attestation covers it, and through it each extracted file. |
 
 The bundle is one module. The go command takes no module whose files come
 to more than 500 MiB, and the translation is not far below that (about
@@ -154,14 +154,19 @@ the bundle's `go.mod` declares, the oldest its users may have.
 
 ## Verifying a release
 
-Each file of the bundle is a subject of the release's attestation, signed by
-this repository's `release.yml`:
+The two assets are the subjects of the release's attestation, signed by this
+repository's `release.yml`. The manifest has the sha256 of every file of the
+bundle, so a verified manifest verifies the files (run in the directory they
+were extracted to):
 
 ```sh
-gh attestation verify linuxwasm2go.go \
+gh attestation verify linux_wasm2go.sha256 \
   --repo goccy/linux-wasm \
   --signer-workflow goccy/linux-wasm/.github/workflows/release.yml
+shasum -a 256 -c linux_wasm2go.sha256
 ```
+
+Up to v0.4.0 the subjects are the files of the bundle themselves.
 
 ## License
 
