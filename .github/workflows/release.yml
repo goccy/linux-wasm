@@ -17,8 +17,8 @@ name: release
 #                             extracted file verifies individually.
 #
 # The kernel and the base initramfs are built here from the source of the
-# unkernel (pithings/unkernel) commit the Makefile pins, with unkernel's own
-# build: nothing comes from unkernel's releases. Two things come from the
+# unkernel (pithings/unkernel) commit the Makefile pins, with the changes in
+# patches/ if there are any, and with unkernel's own build: nothing comes from unkernel's releases. Two things come from the
 # Actions caches build.yml fills on main: unkernel's patched wasm-ld, keyed
 # by the LLVM commit and unkernel's patches it is built from (built here
 # when the cache holds none), and Zig with its build cache, whose entries

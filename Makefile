@@ -10,9 +10,17 @@
 # (kernel/build.sh): vmlinux, the wasm64 module (memory64 and table64), not
 # the copy lowered to a 32-bit memory that unkernel's releases ship, so the
 # kernel's memory may pass 4 GiB: up to the maximum its memory import
-# declares. The commit is that of the release v0.3.0-261211-8c60aa6.
+# declares. The commit is the head of unkernel's branch x86-exp
+# (https://github.com/pithings/unkernel/pull/100, not merged yet), whose
+# kernel runs x86-64 programs beside arm64 ones (CONFIG_WASM_X86). It is not
+# on unkernel's main and in none of its releases.
 UNKERNEL_REPO   ?= https://github.com/pithings/unkernel.git
-UNKERNEL_COMMIT ?= 8c60aa603a3e57e385b2abc7217702faf9a6cf81
+UNKERNEL_COMMIT ?= 09fd645d9a10afe87959ec5db07e6f04ccc18aac
+
+# Changes to unkernel's source that $(UNKERNEL_COMMIT) does not have, applied
+# to its checkout in the order of their names (make source). There may be
+# none.
+UNKERNEL_PATCHES := $(sort $(wildcard patches/*.patch))
 
 # Variables unkernel's scripts read that would build another kernel or
 # initramfs than the one stated here (another source, compiler, build
@@ -38,8 +46,17 @@ KERNEL_MAX_MEMORY := 68719476736
 CMDLINE := console=hvc0 rdinit=/init
 
 # The functions of the guest CPU's interface (unkernel's include/kw_emu.h)
-# that call through table slots a host can replace (cmd/kwslots).
-KW_SLOTS := kw_run,kw_set_pgd,kw_flush_tlb_all,kw_flush_tlb_range
+# that call through table slots a host can replace (cmd/kwslots): kw_run
+# runs arm64 user code and kw_x64_run x86 user code; the page tables and TLB
+# flushes are of both; and the kernel calls kw_x64_code_written when it has
+# itself written to user memory, which may hold x86 code kwemu has decoded.
+KW_SLOTS := kw_run,kw_set_pgd,kw_flush_tlb_all,kw_flush_tlb_range,kw_x64_run,kw_x64_code_written
+
+# The wasm-opt options of $(OPTIMIZED): each function of $(KW_SLOTS) is kept
+# a function of its own, since cmd/kwslots finds it by its name, and -O2
+# inlines one into its callers where it sees fit.
+comma := ,
+OPTIMIZE_FLAGS := -g --strip-dwarf $(addprefix --no-inline=,$(subst $(comma), ,$(KW_SLOTS))) -O2
 
 # The exports the host calls into the kernel: the dead-code roots, and the
 # only exports that get a wrapper. kw_secondary_entry and
@@ -84,6 +101,7 @@ KERNEL    := $(BUILD)/kernel.wasm
 # directly in build/ would be a package of this module.
 SLOT_GO := $(BUILD)/_slots/kwslots.go
 KWSLOTS_ARGS := $(BUILD)/kwslots.args
+OPTIMIZE_ARGS := $(BUILD)/optimize.args
 BUNDLE  := $(BUILD)/linuxwasm2go
 RELEASE := release
 
@@ -96,10 +114,14 @@ LINK_TARGETS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 all: bundle
 
 ## source: check out unkernel at $(UNKERNEL_COMMIT) into $(UNKERNEL) (that
-## commit only, shallow), or check that the checkout there is of it and
-## unchanged. The checkout is made in $(UNKERNEL).tmp and renamed when it
-## is complete. Nothing here deletes a directory: to build another commit,
-## or after a checkout that failed, remove the directory yourself.
+## commit only, shallow) and apply $(UNKERNEL_PATCHES) to its files and
+## index, or check that the checkout there is of that commit with exactly
+## these patches: its index is the tree the patches make of the commit, its
+## files are the index's, and it has no others but those unkernel's
+## .gitignore names (its build's outputs). The checkout is made in $(UNKERNEL).tmp and
+## renamed when it is complete. Nothing here deletes a directory: to build
+## another commit or other patches, or after a checkout that failed, remove
+## the directory yourself.
 source:
 	@set -eu; \
 	if [ ! -e $(UNKERNEL) ]; then \
@@ -111,6 +133,9 @@ source:
 		git -C $(UNKERNEL).tmp remote add origin $(UNKERNEL_REPO); \
 		git -C $(UNKERNEL).tmp fetch -q --depth 1 origin $(UNKERNEL_COMMIT); \
 		git -C $(UNKERNEL).tmp -c advice.detachedHead=false checkout -q --detach FETCH_HEAD; \
+		for patch in $(abspath $(UNKERNEL_PATCHES)); do \
+			git -C $(UNKERNEL).tmp apply --index --whitespace=nowarn "$$patch"; \
+		done; \
 		mv $(UNKERNEL).tmp $(UNKERNEL); \
 	fi; \
 	head=$$(git -C $(UNKERNEL) rev-parse HEAD); \
@@ -118,9 +143,23 @@ source:
 		echo "$(UNKERNEL) is a checkout of $$head, not of $(UNKERNEL_COMMIT)" >&2; \
 		exit 1; \
 	fi; \
-	if [ -n "$$(git -C $(UNKERNEL) status --porcelain --untracked-files=no)" ]; then \
-		echo "$(UNKERNEL) has changes to its files:" >&2; \
-		git -C $(UNKERNEL) status --short --untracked-files=no >&2; \
+	mkdir -p $(BUILD); \
+	index=$(abspath $(BUILD))/unkernel.index; \
+	GIT_INDEX_FILE=$$index git -C $(UNKERNEL) read-tree HEAD; \
+	for patch in $(abspath $(UNKERNEL_PATCHES)); do \
+		GIT_INDEX_FILE=$$index git -C $(UNKERNEL) apply --cached --whitespace=nowarn "$$patch"; \
+	done; \
+	want=$$(GIT_INDEX_FILE=$$index git -C $(UNKERNEL) write-tree); \
+	have=$$(git -C $(UNKERNEL) write-tree); \
+	if [ "$$have" != "$$want" ]; then \
+		echo "the index of $(UNKERNEL) is not $(UNKERNEL_COMMIT) with the patches of patches/:" >&2; \
+		git -C $(UNKERNEL) diff --stat "$$want" "$$have" >&2; \
+		exit 1; \
+	fi; \
+	changed=$$(git -C $(UNKERNEL) diff --name-only; git -C $(UNKERNEL) ls-files -o --exclude-standard); \
+	if [ -n "$$changed" ]; then \
+		echo "$(UNKERNEL) has files changed or added:" >&2; \
+		echo "$$changed" >&2; \
 		exit 1; \
 	fi
 
@@ -143,16 +182,16 @@ $(BINARYEN_WASM_OPT): | source
 	cd $(UNKERNEL) && $(UNKERNEL_ENV) kernel/build.sh binaryen
 
 ## optimize: optimise vmlinux with unkernel's wasm-opt as its kernel/build.sh
-## does when it lowers the kernel it ships (-g -O2: the name section kept;
+## does when it lowers the kernel it ships (-g --strip-dwarf -O2: the name
+## section kept, DWARF not;
 ## on that kernel, lowered and run in Node, unkernel measured it about 4%
 ## smaller and 3.5% faster), but without --memory64-lowering and
-## --table64-lowering, and with kw_run kept a function of its own
-## (--no-inline): -O2 inlines it into its one caller in the SMP kernel, and
-## cmd/kwslots routes it through a table slot.
+## --table64-lowering, and with the functions of $(KW_SLOTS) kept functions
+## of their own ($(OPTIMIZE_FLAGS)).
 optimize: $(OPTIMIZED)
 
-$(OPTIMIZED): $(VMLINUX) $(BINARYEN_WASM_OPT)
-	$(BINARYEN_WASM_OPT) $(VMLINUX) -g --no-inline=kw_run -O2 -o $@.tmp
+$(OPTIMIZED): $(VMLINUX) $(BINARYEN_WASM_OPT) $(OPTIMIZE_ARGS)
+	$(BINARYEN_WASM_OPT) $(VMLINUX) $(OPTIMIZE_FLAGS) -o $@.tmp
 	mv $@.tmp $@
 
 ## downloads: put the copy of the busybox-static package in $(DOWNLOADS)
@@ -232,6 +271,11 @@ $(KWSLOTS_ARGS): FORCE
 	@mkdir -p $(BUILD)
 	@echo '$(KW_SLOTS) $(KERNEL_MAX_MEMORY)' | cmp -s - $@ || echo '$(KW_SLOTS) $(KERNEL_MAX_MEMORY)' > $@
 
+# $(OPTIMIZE_ARGS) holds $(OPTIMIZE_FLAGS), likewise, for $(OPTIMIZED).
+$(OPTIMIZE_ARGS): FORCE
+	@mkdir -p $(BUILD)
+	@echo '$(OPTIMIZE_FLAGS)' | cmp -s - $@ || echo '$(OPTIMIZE_FLAGS)' > $@
+
 FORCE:
 
 ## bundle: translate the kernel module into $(BUNDLE), a Go module: the
@@ -287,8 +331,9 @@ release:
 ## print-inputs: the inputs of the bundle, for the release notes.
 print-inputs:
 	@echo "- Kernel: unkernel's SMP kernel (wasm64) and base initramfs, built from [pithings/unkernel@$(UNKERNEL_COMMIT)]($(UNKERNEL_REPO:.git=)/commit/$(UNKERNEL_COMMIT)) by its \`kernel/build.sh smp\` and \`guest/build.sh base\` (\`KW_RELEASE=1\`) with \`$$(clang --version | head -1)\` and Zig \`$$(zig version)\`; vmlinux sha256 \`$$(shasum -a 256 $(VMLINUX) | cut -d ' ' -f 1)\`"
+	@for patch in $(UNKERNEL_PATCHES); do echo "- Patch to unkernel: \`$$patch\`, sha256 \`$$(shasum -a 256 $$patch | cut -d ' ' -f 1)\`"; done
 	@. $(abspath $(BASE_PINS)); echo "- busybox: Alpine's \`$$BUSYBOX_STATIC_APK\` (v$$BUSYBOX_ALPINE, sha256 \`$$BUSYBOX_STATIC_SHA256\`), from this repository's \`$(DOWNLOADS)/\`"
-	@echo "- Optimisation: \`wasm-opt -g --no-inline=kw_run -O2\` ($$($(BINARYEN_WASM_OPT) --version)), as unkernel optimises its kernel, without the lowering to a 32-bit memory and with kw_run kept a function"
+	@echo "- Optimisation: \`wasm-opt $(OPTIMIZE_FLAGS)\` ($$($(BINARYEN_WASM_OPT) --version)), as unkernel optimises its kernel, without the lowering to a 32-bit memory and with the functions rewritten below kept functions"
 	@echo "- Rewrite: \`cmd/kwslots -funcs $(KW_SLOTS) -max-memory $(KERNEL_MAX_MEMORY)\` (each calls through a function table slot a host can replace; the memory's maximum); translated module sha256 \`$$(shasum -a 256 $(KERNEL) | cut -d ' ' -f 1)\`"
 	@echo "- Translator: \`$$(go list -m -f '{{.Path}} {{.Version}}' github.com/goccy/wasm2go)\`, with \`-entry-exports $(ENTRY_EXPORTS) -step-budget -memory64-instance-limit\`"
 	@echo "- Go: \`$$(go env GOVERSION)\`"

@@ -2,7 +2,7 @@ name: unkernel toolchain
 description: >
   Install what unkernel's kernel build needs (clang 22 from apt.llvm.org, the
   host tools, Zig 0.16 and Node), check out unkernel at the commit the
-  Makefile pins (make source), and build unkernel's patched wasm-ld, or
+  Makefile pins with the patches of patches/ (make source), and build unkernel's patched wasm-ld, or
   restore it from the Actions cache.
 
 inputs:
